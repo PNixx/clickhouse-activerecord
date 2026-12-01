@@ -1,3 +1,7 @@
+### Version 1.7.2 (Dec 01, 2026)
+
+* Omit unselected primary key columns in ClickHouse models
+
 ### Version 1.7.1 (Nov 25, 2026)
 
 * Compare ClickHouse server versions as versions, not floats #276
