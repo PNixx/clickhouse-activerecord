@@ -15,8 +15,9 @@ module ClickhouseActiverecord
     end
 
     def create
-      establish_master_connection
-      connection.create_database @configuration.database
+      with_master_connection do
+        connection.create_database @configuration.database
+      end
     rescue ActiveRecord::StatementInvalid => e
       if e.cause.to_s.include?('already exists')
         raise ActiveRecord::DatabaseAlreadyExists
@@ -26,32 +27,34 @@ module ClickhouseActiverecord
     end
 
     def drop
-      establish_master_connection
-      connection.drop_database @configuration.database
+      with_master_connection do
+        connection.drop_database @configuration.database
+      end
     end
 
     def purge
-      ActiveRecord::Base.connection_handler.clear_active_connections!(:all)
       drop
       create
     end
 
     def structure_dump(path, *)
-      establish_master_connection
-
-      StructureDumper.new(connection, @configuration.database).dump(path)
+      with_master_connection do
+        StructureDumper.new(connection, @configuration.database).dump(path)
+      end
     end
 
     def structure_load(*args)
-      File.read(args.first).split(";\n\n").each do |sql|
-        if sql.gsub(/[a-z]/i, '').blank?
-          next
-        elsif sql =~ /^INSERT INTO/
-          connection.execute(sql, nil, format: nil)
-        elsif sql =~ /^CREATE .*?FUNCTION/
-          connection.execute(sql, nil, format: nil)
-        else
-          connection.execute(sql)
+      with_master_connection do
+        File.read(args.first).split(";\n\n").each do |sql|
+          if sql.gsub(/[a-z]/i, '').blank?
+            next
+          elsif sql =~ /^INSERT INTO/
+            connection.execute(sql, nil, format: nil)
+          elsif sql =~ /^CREATE .*?FUNCTION/
+            connection.execute(sql, nil, format: nil)
+          else
+            connection.execute(sql)
+          end
         end
       end
     end
@@ -62,10 +65,12 @@ module ClickhouseActiverecord
       verbose = ENV["VERBOSE"] ? ENV["VERBOSE"] != "false" : true
       scope = ENV["SCOPE"]
       verbose_was, ActiveRecord::Migration.verbose = ActiveRecord::Migration.verbose, verbose
-      connection.migration_context.migrate(target_version) do |migration|
-        scope.blank? || scope == migration.scope
+      with_master_connection do
+        connection.migration_context.migrate(target_version) do |migration|
+          scope.blank? || scope == migration.scope
+        end
+        ActiveRecord::Base.clear_cache!
       end
-      ActiveRecord::Base.clear_cache!
     ensure
       ActiveRecord::Migration.verbose = verbose_was
     end
@@ -98,8 +103,15 @@ module ClickhouseActiverecord
       migration_class.connection_handler.establish_connection(original_db_config, clobber: clobber)
     end
 
-    def establish_master_connection
+    # Establish the ClickHouse connection for the duration of the block, then
+    # restore whatever the default (e.g. PostgreSQL) connection was before, so
+    # rake tasks do not leave ActiveRecord::Base pointed at ClickHouse.
+    def with_master_connection
+      original_db_config = ActiveRecord::Base.connection_db_config
       establish_connection @configuration
+      yield
+    ensure
+      ActiveRecord::Base.establish_connection(original_db_config) if original_db_config
     end
 
     def check_target_version
