@@ -17,7 +17,7 @@ RSpec.describe 'Model', :migrations do
     self.table_name = 'sample'
     self.primary_key = 'event_name'
   end
-  IS_NEW_CLICKHOUSE_SERVER = Model.connection.server_version.to_f >= 23.4
+  IS_NEW_CLICKHOUSE_SERVER = Gem::Version.new(Model.connection.server_version) >= Gem::Version.new('23.4')
 
   let(:date) { Date.today }
 
@@ -298,6 +298,21 @@ RSpec.describe 'Model', :migrations do
       it 'allows passing the symbol :default to reset a setting' do
         sql = Model.settings(max_insert_block_size: :default).to_sql
         expect(sql).to eq('SELECT sample.* FROM sample SETTINGS max_insert_block_size = DEFAULT')
+      end
+
+      it 'applies to insert_all' do
+        sql = SqlCapture.new do
+          Model.settings(async_insert: 0).insert_all([{ event_name: 'some event', date: date }])
+        end.captured
+
+        expect(sql).to match(/\AINSERT INTO sample \(.+\) SETTINGS async_insert = 0 VALUES /)
+        expect(Model.count).to eq(1)
+      end
+
+      it 'leaves the SETTINGS clause out of insert_all when no settings are given' do
+        sql = SqlCapture.new { Model.insert_all([{ event_name: 'some event', date: date }]) }.captured
+
+        expect(sql).to match(/\AINSERT INTO sample \(.+\) VALUES /)
       end
     end
 
@@ -961,7 +976,7 @@ RSpec.describe 'Model', :migrations do
     end
   end
 
-  if Model.connection.server_version.to_f > 24.6
+  if Gem::Version.new(Model.connection.server_version) > Gem::Version.new('24.6')
     context 'json' do
       let!(:json_model) do
         Class.new(ActiveRecord::Base) do
