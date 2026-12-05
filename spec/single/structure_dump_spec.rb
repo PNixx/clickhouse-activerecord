@@ -3,6 +3,7 @@
 require 'spec_helper'
 require 'clickhouse-activerecord/tasks'
 require 'tempfile'
+require 'tmpdir'
 require 'timeout'
 
 RSpec.describe 'Structure dump', :migrations do
@@ -258,9 +259,9 @@ RSpec.describe ClickhouseActiverecord::StructureDumper, :migrations do
   it 'puts the {database} macro back in replicated paths, so the file loads into any database' do
     # ClickHouse expands {database} when it creates the table and SHOW CREATE
     # returns the expanded path, which would tie the dump to this database.
-    expanded = instance_double(ActiveRecord::ConnectionAdapters::ClickhouseAdapter, functions: [])
+    expanded = instance_double(ActiveRecord::ConnectionAdapters::ClickhouseAdapter, functions: [], server_version: '23.9.1.1')
     allow(expanded).to receive(:quote) { |value| "'#{value}'" }
-    allow(expanded).to receive(:execute).and_return({ 'data' => [['events', [], [], [], []]] })
+    allow(expanded).to receive(:execute).and_return({ 'data' => [['events', [], [], [], [], nil]] })
     allow(expanded).to receive(:show_create_table).and_return(<<~SQL)
       CREATE TABLE events (id UInt64)
       ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/#{database}/events', '{replica}')
@@ -275,9 +276,9 @@ RSpec.describe ClickhouseActiverecord::StructureDumper, :migrations do
   it 'dumps every object even when the dependency graph has a cycle' do
     # ClickHouse rejects a genuine cycle, but a column carrying the name of a
     # table can still close one in the graph.
-    cyclic = instance_double(ActiveRecord::ConnectionAdapters::ClickhouseAdapter, functions: [])
+    cyclic = instance_double(ActiveRecord::ConnectionAdapters::ClickhouseAdapter, functions: [], server_version: '23.9.1.1')
     allow(cyclic).to receive(:quote) { |value| "'#{value}'" }
-    allow(cyclic).to receive(:execute).and_return({ 'data' => [['a_view', [], [], [], []], ['b_view', [], [], [], []]] })
+    allow(cyclic).to receive(:execute).and_return({ 'data' => [['a_view', [], [], [], [], nil], ['b_view', [], [], [], [], nil]] })
     allow(cyclic).to receive(:show_create_table) do |name, **|
       other = name == 'a_view' ? 'b_view' : 'a_view'
       "CREATE VIEW #{name} AS SELECT * FROM #{other}"
@@ -289,11 +290,68 @@ RSpec.describe ClickhouseActiverecord::StructureDumper, :migrations do
   end
 
   it 'skips a function dropped after it was listed' do
-    dropped = instance_double(ActiveRecord::ConnectionAdapters::ClickhouseAdapter, functions: ['gone_fun'])
+    dropped = instance_double(ActiveRecord::ConnectionAdapters::ClickhouseAdapter, functions: ['gone_fun'], server_version: '23.9.1.1')
     allow(dropped).to receive(:quote) { |value| "'#{value}'" }
     allow(dropped).to receive(:show_create_function).with('gone_fun').and_return(nil)
     allow(dropped).to receive(:execute).and_return({ 'data' => [] })
 
     expect(described_class.new(dropped, database).statements).to eq([])
+  end
+end
+
+RSpec.describe 'Structure dump table definitions', :migrations do
+  let(:connection) { ActiveRecord::Base.connection }
+  let(:db_config) { ActiveRecord::Base.connection_db_config }
+  let(:dump_path) { File.join(Dir.mktmpdir, 'structure.sql') }
+  let(:dump) { File.read(dump_path) }
+
+  before do
+    connection.execute('CREATE TABLE events (id UInt64, name String) ENGINE = MergeTree ORDER BY id')
+    connection.execute('CREATE TABLE event_names (name String) ENGINE = MergeTree ORDER BY name')
+    connection.execute('CREATE MATERIALIZED VIEW events_mv TO event_names AS SELECT name FROM events')
+    connection.execute('CREATE VIEW events_view AS SELECT id FROM events')
+    allow(connection).to receive(:show_create_table).and_call_original
+  end
+
+  after { FileUtils.rm_rf(File.dirname(dump_path)) }
+
+  def dump_structure
+    ClickhouseActiverecord::Tasks.new(db_config).structure_dump(dump_path)
+  end
+
+  it 'reads the table definitions without a query per table' do
+    dump_structure
+
+    expect(connection).not_to have_received(:show_create_table)
+  end
+
+  it 'writes the same definitions as SHOW CREATE TABLE' do
+    dump_structure
+
+    %w[events event_names events_mv events_view].each do |name|
+      expect(dump).to include(connection.show_create_table(name, single_line: false))
+    end
+  end
+
+  context 'with a server older than 23.10' do
+    before { allow(connection).to receive(:server_version).and_return('23.9.1.1') }
+
+    it 'reads each table definition with SHOW CREATE TABLE' do
+      dump_structure
+
+      %w[events event_names events_mv events_view].each do |name|
+        expect(connection).to have_received(:show_create_table).with(name, single_line: false)
+      end
+    end
+
+    it 'writes the same dump as a recent server' do
+      dump_structure
+      old_server_dump = dump
+
+      allow(connection).to receive(:server_version).and_call_original
+      dump_structure
+
+      expect(dump).to eq(old_server_dump)
+    end
   end
 end
