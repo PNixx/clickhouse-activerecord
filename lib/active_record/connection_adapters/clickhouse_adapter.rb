@@ -674,6 +674,7 @@ module ActiveRecord
           end
         end
       end
+      public :remove_database_qualifier
 
       def connect
         @connection = @connection_parameters[:connection] || Net::HTTP.start(
