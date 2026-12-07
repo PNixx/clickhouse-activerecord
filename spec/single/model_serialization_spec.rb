@@ -60,4 +60,24 @@ RSpec.describe 'Model serialization', :migrations do
 
     expect(model.attributes_builder).not_to equal(builder)
   end
+
+  it 'reads the adapter once per class, not once per loaded record' do
+    allow(model).to receive(:connection_db_config).and_call_original
+
+    model.attributes_builder
+    model.attributes_builder
+
+    expect(model).to have_received(:connection_db_config).once
+  end
+
+  it "keeps Rails' attributes builder for a model on another adapter" do
+    single_key_model = Class.new(ActiveRecord::Base) do
+      self.table_name = 'session_events'
+      self.primary_key = :session_id
+    end
+    other_adapter = instance_double(ActiveRecord::DatabaseConfigurations::HashConfig, adapter: 'postgresql')
+    allow(single_key_model).to receive(:connection_db_config).and_return(other_adapter)
+
+    expect(single_key_model.select(:event).take.as_json).to eq('session_id' => nil, 'event' => 'login')
+  end
 end
