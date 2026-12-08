@@ -60,4 +60,50 @@ RSpec.describe 'Model serialization', :migrations do
 
     expect(model.attributes_builder).not_to equal(builder)
   end
+
+  it 'reads the adapter once per class, not once per loaded record' do
+    allow(model).to receive(:connection_db_config).and_call_original
+
+    model.attributes_builder
+    model.attributes_builder
+
+    expect(model).to have_received(:connection_db_config).once
+  end
+
+  context 'with a model on another adapter' do
+    let(:single_key_model) do
+      Class.new(ActiveRecord::Base) do
+        self.table_name = 'session_events'
+        self.primary_key = :session_id
+      end
+    end
+
+    def db_config(adapter)
+      instance_double(ActiveRecord::DatabaseConfigurations::HashConfig, adapter: adapter)
+    end
+
+    before do
+      allow(single_key_model).to receive(:connection_db_config).and_return(db_config('postgresql'))
+    end
+
+    it "keeps Rails' attributes builder" do
+      expect(single_key_model.select(:event).take.as_json).to eq('session_id' => nil, 'event' => 'login')
+    end
+
+    it 'reads the adapter once per class, not once per loaded record' do
+      single_key_model.attributes_builder
+      single_key_model.attributes_builder
+
+      expect(single_key_model).to have_received(:connection_db_config).once
+    end
+
+    it 'decides the adapter again when reloading the schema' do
+      single_key_model.attributes_builder
+      allow(single_key_model).to receive(:connection_db_config).and_return(db_config('clickhouse'))
+
+      single_key_model.reset_column_information
+
+      expect(single_key_model.select(:event).take.as_json).to eq('event' => 'login')
+    end
+  end
 end
