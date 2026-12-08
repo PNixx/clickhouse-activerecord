@@ -16,7 +16,7 @@ module ClickhouseActiverecord
 
     def create
       with_master_connection do
-        connection.create_database @configuration.database
+        connection.create_database database_name
       end
     rescue ActiveRecord::StatementInvalid => e
       if e.cause.to_s.include?('already exists')
@@ -28,7 +28,7 @@ module ClickhouseActiverecord
 
     def drop
       with_master_connection do
-        connection.drop_database @configuration.database
+        connection.drop_database database_name
       end
     end
 
@@ -39,7 +39,7 @@ module ClickhouseActiverecord
 
     def structure_dump(path, *)
       with_master_connection do
-        StructureDumper.new(connection, @configuration.database).dump(path)
+        StructureDumper.new(connection, database_name).dump(path)
       end
     end
 
@@ -112,6 +112,11 @@ module ClickhouseActiverecord
       yield
     ensure
       ActiveRecord::Base.establish_connection(original_db_config) if original_db_config
+    end
+
+    def database_name
+      @configuration.database.presence ||
+        URI.parse(@configuration.configuration_hash[:url]).path.delete_prefix('/')
     end
 
     def check_target_version

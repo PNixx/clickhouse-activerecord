@@ -93,7 +93,9 @@ module ActiveRecord
           nil
         end
 
-        def internal_exec_query(sql, name = nil, binds = [], prepare: false, async: false, allow_retry: false)
+        # Rails 8.1's `query` passes `materialize_transactions:`. ClickHouse has no transaction to
+        # materialize, so this method ignores the keyword.
+        def internal_exec_query(sql, name = nil, binds = [], prepare: false, async: false, allow_retry: false, materialize_transactions: true)
           connection_retries = 0
           begin
             # `select_all` reaches here on each cache miss, so this must not clear the cache.
@@ -472,7 +474,8 @@ module ActiveRecord
             request_params = request_params.except(:user, :password, :database)
           end
 
-          request_params.merge(block_settings)
+          request_params.merge(@default_settings || {})
+                        .merge(block_settings)
                         .merge(settings)
                         .except(*except)
                         .to_param

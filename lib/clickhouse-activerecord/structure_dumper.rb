@@ -13,7 +13,9 @@ module ClickhouseActiverecord
   class StructureDumper
     Definition = Struct.new(:name, :kind, :sql, :dependencies, keyword_init: true)
 
-    KIND_RANK = %i[function table dictionary view materialized_view].freeze
+    FORMAT_QUERY_MIN_VERSION = Gem::Version.new('23.10')
+
+    KIND_RANK =%i[function table dictionary view materialized_view].freeze
 
     KIND_PATTERNS = {
       materialized_view: /\ACREATE\s+(?:OR\s+REPLACE\s+)?MATERIALIZED\s+VIEW\b/i,
@@ -71,10 +73,9 @@ module ClickhouseActiverecord
       rows = table_rows.reject { |name, *| ignore_tables.any? { |pattern| pattern === name } }
       names = Set.new(rows.map(&:first))
 
-      # `show_create_table` already removes the database qualifier.
-      definitions = rows.map do |name, *|
-        sql = @connection.show_create_table(name, single_line: false)
-                         .gsub("/#{@database}/", '/{database}/')
+      definitions = rows.map do |name, *, create_query|
+        sql = (create_query ? @connection.remove_database_qualifier(create_query) : @connection.show_create_table(name, single_line: false))
+              .gsub("/#{@database}/", '/{database}/')
         Definition.new(name: name, kind: kind_of(sql), sql: sql, dependencies: Set.new)
       end
       by_name = definitions.index_by(&:name)
@@ -85,7 +86,7 @@ module ClickhouseActiverecord
         end
       end
 
-      rows.each do |name, loading_databases, loading_tables, dependent_databases, dependent_tables|
+      rows.each do |name, loading_databases, loading_tables, dependent_databases, dependent_tables, *|
         loading_databases.zip(loading_tables).each do |database, table|
           next unless database == @database && names.include?(table) && table != name
 
@@ -103,6 +104,10 @@ module ClickhouseActiverecord
       definitions
     end
 
+    # Each row ends with the table's `CREATE` statement, or nil on a server without
+    # `formatQuery`, where the statement is read with one `SHOW CREATE TABLE` per table.
+    # Reading them with the rest of the row is a single query, so a table dropped
+    # while the dump runs cannot fail it.
     def table_rows
       @connection.execute(<<~SQL)['data']
         SELECT
@@ -110,19 +115,28 @@ module ClickhouseActiverecord
           loading_dependencies_database,
           loading_dependencies_table,
           dependencies_database,
-          dependencies_table
+          dependencies_table,
+          #{create_query_expression}
         FROM system.tables
         WHERE database = #{@connection.quote(@database)} AND name NOT LIKE '.inner_id.%'
         ORDER BY name
       SQL
     rescue ActiveRecord::StatementInvalid
       # `loading_dependencies_*` were added in ClickHouse 22.4.
-      @connection.execute(<<~SQL)['data'].map { |name, *dependencies| [name, [], [], *dependencies] }
-        SELECT name, dependencies_database, dependencies_table
+      @connection.execute(<<~SQL)['data'].map { |name, *rest| [name, [], [], *rest] }
+        SELECT name, dependencies_database, dependencies_table, #{create_query_expression}
         FROM system.tables
         WHERE database = #{@connection.quote(@database)} AND name NOT LIKE '.inner_id.%'
         ORDER BY name
       SQL
+    end
+
+    def create_query_expression
+      if Gem::Version.new(@connection.server_version) >= FORMAT_QUERY_MIN_VERSION
+        'formatQuery(create_table_query)'
+      else
+        'NULL'
+      end
     end
 
     def order(definitions)
