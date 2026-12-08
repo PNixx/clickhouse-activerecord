@@ -125,11 +125,15 @@ RSpec.describe 'Structure dump', :migrations do
     structure = dump
 
     connection.execute("CREATE DATABASE #{other}")
-    ActiveRecord::Base.establish_connection(ActiveRecord::Base.connection_db_config.configuration_hash.merge(database: other))
+    db_config = ActiveRecord::Base.connection_db_config
+    other_config = ActiveRecord::DatabaseConfigurations::HashConfig.new(
+      db_config.env_name, db_config.name, db_config.configuration_hash.merge(database: other)
+    )
+    ActiveRecord::Base.establish_connection(other_config.configuration_hash)
     Tempfile.create(['structure', '.sql']) do |file|
       file.write(structure)
       file.flush
-      tasks.structure_load(file.path)
+      ClickhouseActiverecord::Tasks.new(other_config).structure_load(file.path)
     end
 
     view = ActiveRecord::Base.connection.select_value(
