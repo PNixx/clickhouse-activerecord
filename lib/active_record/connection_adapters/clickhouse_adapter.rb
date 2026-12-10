@@ -204,6 +204,19 @@ module ActiveRecord
       def release_savepoint(name)
       end
 
+      # A nested transaction's own savepoint. Rails edge sends its SAVEPOINT
+      # here directly rather than through create_savepoint, so it needs its own
+      # noop; committing and rolling it back are skipped too, so a future change
+      # in how Rails routes them can't send a statement ClickHouse rejects.
+      def begin_savepoint_transaction(name) # :nodoc:
+      end
+
+      def commit_savepoint_transaction(name) # :nodoc:
+      end
+
+      def rollback_savepoint_transaction(name) # :nodoc:
+      end
+
       def migrations_paths
         @config[:migrations_paths] || 'db/migrate_clickhouse'
       end
