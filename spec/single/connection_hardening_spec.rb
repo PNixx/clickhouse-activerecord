@@ -119,6 +119,58 @@ RSpec.describe 'Connection hardening' do
       end
     end
 
+    context 'when the connection cannot be opened' do
+      let(:resolution_error) do
+        Socket::ResolutionError.new('Failed to open TCP connection to clickhouse:8123 (getaddrinfo(3): Try again)')
+      end
+
+      before { allow(adapter).to receive(:sleep) }
+
+      it 'retries a DNS failure and succeeds' do
+        call_count = 0
+        allow(http_connection).to receive(:post) do
+          call_count += 1
+          call_count == 1 ? raise(resolution_error) : success_response
+        end
+
+        result = adapter.select_all('SELECT 1')
+
+        expect(call_count).to eq(2)
+        expect(result.rows).to eq([[1]])
+      end
+
+      it 'retries writes too, since nothing was sent' do
+        call_count = 0
+        allow(http_connection).to receive(:post) do
+          call_count += 1
+          call_count == 1 ? raise(Errno::ECONNREFUSED) : instance_double(Net::HTTPResponse, code: '200', body: '')
+        end
+
+        adapter.execute('INSERT INTO t VALUES (1)')
+
+        expect(call_count).to eq(2)
+      end
+
+      it 'gives up after connection_retries and raises the error' do
+        allow(http_connection).to receive(:post).and_raise(resolution_error)
+
+        expect { adapter.select_all('SELECT 1') }
+          .to raise_error(ActiveRecord::StatementInvalid) { |e| expect(e.cause).to be_a(Socket::ResolutionError) }
+        expect(http_connection).to have_received(:post).twice
+      end
+
+      context 'with connection_retries configured' do
+        let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db', connection_retries: 3 } }
+
+        it 'retries that many times' do
+          allow(http_connection).to receive(:post).and_raise(resolution_error)
+
+          expect { adapter.select_all('SELECT 1') }.to raise_error(ActiveRecord::StatementInvalid)
+          expect(http_connection).to have_received(:post).exactly(4).times
+        end
+      end
+    end
+
     context 'on Net::ReadTimeout' do
       it 'does not retry and raises ActiveRecord::AdapterTimeout instead' do
         allow(http_connection).to receive(:post).and_raise(Net::ReadTimeout)

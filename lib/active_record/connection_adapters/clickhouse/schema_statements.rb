@@ -16,6 +16,11 @@ module ActiveRecord
         # Connection-level failures worth a single retry on a fresh connection.
         RETRYABLE_CONNECTION_ERRORS = [Net::OpenTimeout, EOFError, Errno::ECONNRESET, IOError].freeze
 
+        # Failures while opening the socket, before the request is sent. Safe to
+        # retry for any statement. SocketError covers Socket::ResolutionError.
+        CONNECT_ERRORS = [SocketError, Net::OpenTimeout, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH].freeze
+        CONNECT_RETRY_BACKOFF = 0.1 # seconds, multiplied by the attempt number
+
         def with_settings(**settings)
           @block_settings ||= {}
           prev_settings = @block_settings
@@ -374,11 +379,26 @@ module ActiveRecord
         # @param [Hash] settings
         # @param [Array] except_params
         # @return [Net::HTTPResponse]
+        #
+        # Net::HTTP opens a new socket inside #post whenever the kept-alive one
+        # has gone stale, so a DNS hiccup or refused connect surfaces here.
+        # Those failures happen before any bytes are sent, so the request is
+        # retried (up to the `connection_retries` setting) for every statement,
+        # writes included.
         def request(statement, settings: {}, except_params: [])
-          @lock.synchronize do
-            @connection.post("/?#{settings_params(settings, except: except_params)}",
-                             statement.formatted_sql,
-                             build_request_headers(include_database: !except_params.include?(:database)))
+          attempts = 0
+          begin
+            @lock.synchronize do
+              @connection.post("/?#{settings_params(settings, except: except_params)}",
+                               statement.formatted_sql,
+                               build_request_headers(include_database: !except_params.include?(:database)))
+            end
+          rescue *CONNECT_ERRORS => e
+            raise if (attempts += 1) > connection_retries
+
+            logger&.warn("[clickhouse-activerecord] retrying request after connect failure (attempt #{attempts}, #{e.class}: #{e.message})")
+            sleep(CONNECT_RETRY_BACKOFF * attempts)
+            retry
           end
         end
 
