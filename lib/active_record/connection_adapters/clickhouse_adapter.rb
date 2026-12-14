@@ -652,14 +652,19 @@ module ActiveRecord
 
       private
 
+      # Net::HTTP.start opens the socket (and resolves DNS) right away, both for
+      # a new pool connection and when Rails reconnects after verify!, so retry
+      # it like a failed request.
       def connect
-        @connection = @connection_parameters[:connection] || Net::HTTP.start(
-          @connection_parameters[:host],
-          @connection_parameters[:port],
-          use_ssl: @connection_parameters[:ssl],
-          verify_mode: @connection_parameters[:insecure] ? OpenSSL::SSL::VERIFY_NONE : OpenSSL::SSL::VERIFY_PEER,
-          **{ open_timeout: @connection_parameters[:open_timeout] }.compact
-        )
+        @connection = @connection_parameters[:connection] || with_connect_retries('connect') do
+          Net::HTTP.start(
+            @connection_parameters[:host],
+            @connection_parameters[:port],
+            use_ssl: @connection_parameters[:ssl],
+            verify_mode: @connection_parameters[:insecure] ? OpenSSL::SSL::VERIFY_NONE : OpenSSL::SSL::VERIFY_PEER,
+            **{ open_timeout: @connection_parameters[:open_timeout] }.compact
+          )
+        end
 
         @connection.ca_file = @connection_parameters[:sslca] if @connection_parameters[:sslca]
         @connection.read_timeout = @connection_parameters[:read_timeout] if @connection_parameters[:read_timeout]

@@ -56,6 +56,48 @@ RSpec.describe 'Connection hardening' do
       end
     end
 
+    context 'when DNS fails while opening the connection' do
+      let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db' } }
+      let(:resolution_error) { Socket::ResolutionError.new('getaddrinfo(3): Try again') }
+
+      before { allow_any_instance_of(ActiveRecord::ConnectionAdapters::ClickhouseAdapter).to receive(:sleep) }
+
+      it 'retries a new connection and succeeds' do
+        call_count = 0
+        allow(Net::HTTP).to receive(:start) do
+          call_count += 1
+          call_count == 1 ? raise(resolution_error) : http_connection
+        end
+
+        ActiveRecord::Base.clickhouse_connection(config)
+
+        expect(call_count).to eq(2)
+      end
+
+      it 'retries when Rails reconnects' do
+        allow(Net::HTTP).to receive(:start).and_return(http_connection)
+        adapter = ActiveRecord::Base.clickhouse_connection(config)
+
+        call_count = 0
+        allow(Net::HTTP).to receive(:start) do
+          call_count += 1
+          call_count == 1 ? raise(resolution_error) : http_connection
+        end
+
+        adapter.reconnect!
+
+        expect(call_count).to eq(2)
+      end
+
+      it 'gives up after connection_retries' do
+        allow(Net::HTTP).to receive(:start).and_raise(resolution_error)
+
+        expect { ActiveRecord::Base.clickhouse_connection(config.merge(connection_retries: 2)) }
+          .to raise_error(Socket::ResolutionError)
+        expect(Net::HTTP).to have_received(:start).exactly(3).times
+      end
+    end
+
     context 'with sslca configured' do
       let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db', sslca: '/path/to/ca.pem' } }
 

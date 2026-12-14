@@ -386,17 +386,25 @@ module ActiveRecord
         # retried (up to the `connection_retries` setting) for every statement,
         # writes included.
         def request(statement, settings: {}, except_params: [])
-          attempts = 0
-          begin
+          with_connect_retries('request') do
             @lock.synchronize do
               @connection.post("/?#{settings_params(settings, except: except_params)}",
                                statement.formatted_sql,
                                build_request_headers(include_database: !except_params.include?(:database)))
             end
+          end
+        end
+
+        # Retry the block when opening a socket fails (DNS, refused connect,
+        # connect timeout), up to the `connection_retries` setting.
+        def with_connect_retries(what)
+          attempts = 0
+          begin
+            yield
           rescue *CONNECT_ERRORS => e
             raise if (attempts += 1) > connection_retries
 
-            logger&.warn("[clickhouse-activerecord] retrying request after connect failure (attempt #{attempts}, #{e.class}: #{e.message})")
+            logger&.warn("[clickhouse-activerecord] retrying #{what} after connect failure (attempt #{attempts}, #{e.class}: #{e.message})")
             sleep(CONNECT_RETRY_BACKOFF * attempts)
             retry
           end
