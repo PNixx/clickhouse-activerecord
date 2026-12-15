@@ -213,6 +213,60 @@ RSpec.describe 'Connection hardening' do
       end
     end
 
+    context 'when a proxy answers with a gateway error' do
+      let(:bad_gateway) { instance_double(Net::HTTPResponse, code: '502', body: '<html>502 Bad Gateway</html>') }
+
+      before { allow(adapter).to receive(:sleep) }
+
+      def respond_with(*responses)
+        allow(http_connection).to receive(:post).and_return(*responses)
+      end
+
+      it 'retries a read and succeeds' do
+        respond_with(bad_gateway, success_response)
+
+        expect(adapter.select_all('SELECT 1').rows).to eq([[1]])
+        expect(http_connection).to have_received(:post).twice
+      end
+
+      it 'retries a read that starts with a comment' do
+        respond_with(bad_gateway, success_response)
+
+        adapter.select_all("/* app:buzzsprout */ SELECT 1")
+
+        expect(http_connection).to have_received(:post).twice
+      end
+
+      it 'retries a 503' do
+        respond_with(instance_double(Net::HTTPResponse, code: '503', body: 'Service Unavailable'), success_response)
+
+        adapter.select_all('SELECT 1')
+
+        expect(http_connection).to have_received(:post).twice
+      end
+
+      it 'does not retry a write' do
+        respond_with(bad_gateway)
+
+        expect { adapter.execute('INSERT INTO t VALUES (1)') }.to raise_error(ActiveRecord::ActiveRecordError, /502/)
+        expect(http_connection).to have_received(:post).once
+      end
+
+      it 'does not retry a 504' do
+        respond_with(instance_double(Net::HTTPResponse, code: '504', body: 'Gateway Timeout'))
+
+        expect { adapter.select_all('SELECT 1') }.to raise_error(ActiveRecord::ActiveRecordError, /504/)
+        expect(http_connection).to have_received(:post).once
+      end
+
+      it 'gives up after connection_retries' do
+        respond_with(bad_gateway)
+
+        expect { adapter.select_all('SELECT 1') }.to raise_error(ActiveRecord::ActiveRecordError, /502/)
+        expect(http_connection).to have_received(:post).twice
+      end
+    end
+
     context 'on Net::ReadTimeout' do
       it 'does not retry and raises ActiveRecord::AdapterTimeout instead' do
         allow(http_connection).to receive(:post).and_raise(Net::ReadTimeout)

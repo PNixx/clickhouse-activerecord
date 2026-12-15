@@ -21,6 +21,14 @@ module ActiveRecord
         CONNECT_ERRORS = [SocketError, Net::OpenTimeout, Errno::ECONNREFUSED, Errno::EHOSTUNREACH, Errno::ENETUNREACH].freeze
         CONNECT_RETRY_BACKOFF = 0.1 # seconds, multiplied by the attempt number
 
+        # A proxy in front of ClickHouse (such as a load balancer) answers 502
+        # or 503 when it couldn't get a response from the server. The query may
+        # still have run, so only statements that read are retried. 504 isn't
+        # retried: the proxy waited out its timeout and the query may still be
+        # running.
+        GATEWAY_ERROR_CODES = %w[502 503].freeze
+        READ_QUERY = %r{\A(?:\s|/\*.*?\*/|--[^\n]*\n)*(?:SELECT|WITH|DESCRIBE|DESC|SHOW|EXISTS|EXPLAIN)\b}im
+
         def with_settings(**settings)
           @block_settings ||= {}
           prev_settings = @block_settings
@@ -370,8 +378,22 @@ module ActiveRecord
 
         def _raw_execute(sql, settings: {}, except_params: {})
           statement = Statement.new(sql, format: response_format)
+          attempts = 0
           response = request(statement, settings: settings, except_params: except_params)
+          while retry_gateway_error?(response, sql, attempts += 1)
+            response = request(statement, settings: settings, except_params: except_params)
+          end
           statement.processed_response(response)
+        end
+
+        def retry_gateway_error?(response, sql, attempt)
+          return false unless GATEWAY_ERROR_CODES.include?(response.code)
+          return false unless READ_QUERY.match?(sql)
+          return false if attempt > connection_retries
+
+          logger&.warn("[clickhouse-activerecord] retrying read after gateway error (attempt #{attempt}, HTTP #{response.code})")
+          sleep(CONNECT_RETRY_BACKOFF * attempt)
+          true
         end
 
         # Make HTTP request to ClickHouse server
