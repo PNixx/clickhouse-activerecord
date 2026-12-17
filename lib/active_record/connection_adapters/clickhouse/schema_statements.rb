@@ -321,9 +321,34 @@ module ActiveRecord
         private
 
         def perform_query(raw_connection, intent)
-          result = _raw_execute(intent.processed_sql)
+          sql = intent.processed_sql
+          result = with_read_retry(sql) { _raw_execute(sql) }
           verified!
           result
+        end
+
+        # The connection is kept alive between queries, so the server or a
+        # proxy can drop it while it sits idle. A read is safe to send again,
+        # so it gets one retry on a new connection. Rails edge runs queries
+        # through `perform_query` rather than `internal_exec_query`, which is
+        # where older versions get this retry.
+        def with_read_retry(sql)
+          retried = false
+          begin
+            yield
+          rescue *RETRYABLE_CONNECTION_ERRORS => e
+            raise unless READ_QUERY.match?(sql)
+            raise ActiveRecord::ConnectionFailed, "Response: #{e.message}" if retried
+
+            retried = true
+            logger&.warn("[clickhouse-activerecord] retrying read query after connection failure (#{e.class}: #{e.message})")
+            begin
+              reconnect
+            rescue StandardError
+              nil
+            end
+            retry
+          end
         end
 
         def cast_result(raw_result)
