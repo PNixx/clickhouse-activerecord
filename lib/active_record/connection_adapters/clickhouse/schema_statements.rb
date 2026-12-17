@@ -321,7 +321,9 @@ module ActiveRecord
         private
 
         def perform_query(raw_connection, intent)
-          _raw_execute(intent.processed_sql)
+          result = _raw_execute(intent.processed_sql)
+          verified!
+          result
         end
 
         def cast_result(raw_result)

@@ -185,8 +185,18 @@ module ActiveRecord
       end
 
       def disconnect!
-        @connection.finish if @connection&.started?
+        @lock.synchronize do
+          close_http_connection
+          @raw_connection = nil
+        end
         super
+      end
+
+      # Whether the HTTP connection is open. Net::HTTP reopens a kept-alive
+      # socket the server has closed by itself, so an open connection is always
+      # usable and Rails has no reason to replace it when it verifies it.
+      def active?
+        !!@raw_connection&.started?
       end
 
       # Return ClickHouse server version
@@ -673,11 +683,27 @@ module ActiveRecord
         # Use clickhouse default keep_alive_timeout value of 10, rather than Net::HTTP's default of 2
         @connection.keep_alive_timeout = @connection_parameters[:keep_alive_timeout] || 10
 
-        @connection
+        # Rails reads @raw_connection to tell whether the adapter is connected.
+        # Left nil, Rails edge takes every query after the first in a
+        # transaction for one on a lost connection and raises
+        # ConnectionNotEstablished, and older versions open a new connection
+        # each time they verify this one.
+        @raw_connection = @connection
       end
 
       def reconnect
+        close_http_connection
         connect
+      end
+
+      # A connection handed in through the `connection` setting belongs to the
+      # caller, and `connect` would hand the same object back, so it stays open.
+      def close_http_connection
+        return if @connection_parameters[:connection]
+
+        @connection.finish if @connection&.started?
+      rescue IOError
+        # Already closed.
       end
 
       def apply_replica(table, options)

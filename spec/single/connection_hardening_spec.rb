@@ -11,6 +11,7 @@ RSpec.describe 'Connection hardening' do
     allow(http_connection).to receive(:write_timeout=)
     allow(http_connection).to receive(:ca_file=)
     allow(http_connection).to receive(:started?).and_return(true)
+    allow(http_connection).to receive(:finish)
   end
 
   describe 'connect' do
@@ -104,6 +105,83 @@ RSpec.describe 'Connection hardening' do
       it 'sets ca_file on the connection' do
         net_http_start_args
         expect(http_connection).to have_received(:ca_file=).with('/path/to/ca.pem')
+      end
+    end
+  end
+
+  describe 'the HTTP connection' do
+    let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db' } }
+
+    subject(:adapter) { ActiveRecord::Base.clickhouse_connection(config) }
+
+    before do
+      allow(Net::HTTP).to receive(:start).and_return(http_connection)
+      allow(http_connection).to receive(:post).and_return(success_response)
+    end
+
+    it 'is what Rails sees as the open connection' do
+      expect(adapter).to be_connected
+      expect(adapter).to be_active
+    end
+
+    it 'is used for every query, and survives Rails verifying it' do
+      adapter.select_all('SELECT 1')
+      adapter.verify!
+      adapter.select_all('SELECT 1')
+
+      expect(Net::HTTP).to have_received(:start).once
+      expect(http_connection).to have_received(:post).twice
+    end
+
+    it 'runs every query of a transaction, where Rails cannot replace a connection' do
+      adapter.transaction do
+        adapter.execute('INSERT INTO t VALUES (1)')
+        adapter.select_all('SELECT 1')
+        adapter.execute('INSERT INTO t VALUES (2)')
+      end
+
+      expect(Net::HTTP).to have_received(:start).once
+      expect(http_connection).to have_received(:post).exactly(3).times
+    end
+
+    it 'keeps working after a query fails inside a transaction' do
+      error_response = instance_double(Net::HTTPResponse, code: '500', body: 'Code: 62. DB::Exception: Syntax error')
+      insert_response = instance_double(Net::HTTPResponse, code: '200', body: '')
+      allow(http_connection).to receive(:post).and_return(insert_response, error_response, success_response)
+
+      adapter.transaction do
+        adapter.execute('INSERT INTO t VALUES (1)')
+        expect { adapter.select_all('SELECT nope') }.to raise_error(ActiveRecord::ActiveRecordError)
+        expect(adapter.select_all('SELECT 1').rows).to eq([[1]])
+      end
+    end
+
+    it 'is closed by disconnect! and opened again for the next query' do
+      adapter.disconnect!
+
+      expect(http_connection).to have_received(:finish)
+      expect(adapter).not_to be_connected
+
+      adapter.select_all('SELECT 1')
+
+      expect(Net::HTTP).to have_received(:start).twice
+    end
+
+    it 'is closed when Rails replaces it' do
+      adapter.reconnect!
+
+      expect(http_connection).to have_received(:finish)
+      expect(adapter).to be_connected
+    end
+
+    context 'when it was handed in through the connection setting' do
+      let(:config) { { adapter: 'clickhouse', database: 'db', connection: http_connection } }
+
+      it 'is left open, because it belongs to the caller' do
+        adapter.reconnect!
+        adapter.disconnect!
+
+        expect(http_connection).not_to have_received(:finish)
       end
     end
   end
