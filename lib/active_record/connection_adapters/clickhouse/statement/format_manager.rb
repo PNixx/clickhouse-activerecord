@@ -18,7 +18,7 @@ module ActiveRecord
           end
 
           def skip_format?
-            system_command? || schema_command? || format_specified? || delete?
+            system_command? || schema_command? || format_specified? || delete? || insert?
           end
 
           private
@@ -37,6 +37,13 @@ module ActiveRecord
 
           def delete?
             /\Adelete from/i.match?(@sql)
+          end
+
+          # An INSERT returns no rows, and ClickHouse rejects an output format
+          # after a VALUES list. Rails edge records migration versions with
+          # such a statement through `execute`.
+          def insert?
+            /\Ainsert into/i.match?(@sql)
           end
 
         end
