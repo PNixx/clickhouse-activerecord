@@ -7,6 +7,8 @@ RSpec.describe 'Connection hardening' do
 
   before do
     allow(http_connection).to receive(:keep_alive_timeout=)
+    allow(http_connection).to receive(:use_ssl=)
+    allow(http_connection).to receive(:verify_mode=)
     allow(http_connection).to receive(:read_timeout=)
     allow(http_connection).to receive(:write_timeout=)
     allow(http_connection).to receive(:started?).and_return(true)
@@ -14,29 +16,36 @@ RSpec.describe 'Connection hardening' do
   end
 
   describe 'connect' do
-    def net_http_start_args
-      args = nil
-      allow(Net::HTTP).to receive(:start) do |*a, **kw|
-        args = { args: a, kwargs: kw }
-        http_connection
+    subject(:connected_http) { ActiveRecord::Base.clickhouse_connection(config).instance_variable_get(:@connection) }
+
+    context 'before the first query' do
+      let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db' } }
+
+      it 'opens no socket, which ClickHouse would drop if left unused' do
+        expect(connected_http).not_to be_started
       end
-      ActiveRecord::Base.clickhouse_connection(config)
-      args
+
+      it 'opens no socket when Rails reconnects' do
+        adapter = ActiveRecord::Base.clickhouse_connection(config)
+        adapter.reconnect!
+
+        expect(adapter.instance_variable_get(:@connection)).not_to be_started
+      end
     end
 
     context 'without open_timeout configured' do
       let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db' } }
 
-      it 'does not pass open_timeout to Net::HTTP.start, preserving its own default' do
-        expect(net_http_start_args[:kwargs]).not_to have_key(:open_timeout)
+      it 'keeps the default open_timeout of Net::HTTP' do
+        expect(connected_http.open_timeout).to eq(Net::HTTP.new('localhost').open_timeout)
       end
     end
 
     context 'with open_timeout configured' do
       let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db', open_timeout: 5 } }
 
-      it 'passes it through to Net::HTTP.start' do
-        expect(net_http_start_args[:kwargs][:open_timeout]).to eq(5)
+      it 'sets it on the connection' do
+        expect(connected_http.open_timeout).to eq(5)
       end
     end
 
@@ -44,7 +53,7 @@ RSpec.describe 'Connection hardening' do
       let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db' } }
 
       it 'does not verify the TLS certificate, matching prior behavior' do
-        expect(net_http_start_args[:kwargs][:verify_mode]).to eq(OpenSSL::SSL::VERIFY_NONE)
+        expect(connected_http.verify_mode).to eq(OpenSSL::SSL::VERIFY_NONE)
       end
     end
 
@@ -52,15 +61,15 @@ RSpec.describe 'Connection hardening' do
       let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db', insecure: false } }
 
       it 'verifies the TLS certificate' do
-        expect(net_http_start_args[:kwargs][:verify_mode]).to eq(OpenSSL::SSL::VERIFY_PEER)
+        expect(connected_http.verify_mode).to eq(OpenSSL::SSL::VERIFY_PEER)
       end
     end
 
     context 'with sslca configured' do
       let(:config) { { adapter: 'clickhouse', host: 'localhost', database: 'db', sslca: '/path/to/ca.pem' } }
 
-      it 'passes it to Net::HTTP.start, so the TLS handshake verifies against it' do
-        expect(net_http_start_args[:kwargs][:ca_file]).to eq('/path/to/ca.pem')
+      it 'sets it on the connection, so the TLS handshake verifies against it' do
+        expect(connected_http.ca_file).to eq('/path/to/ca.pem')
       end
     end
   end
@@ -78,7 +87,7 @@ RSpec.describe 'Connection hardening' do
 
     subject(:adapter) { ActiveRecord::Base.clickhouse_connection(config) }
 
-    before { allow(Net::HTTP).to receive(:start).and_return(http_connection) }
+    before { allow(Net::HTTP).to receive(:new).and_return(http_connection) }
 
     it 'merges max_execution_time into the request params sent with every query' do
       expect(adapter.instance_variable_get(:@connection_config)[:max_execution_time]).to eq(25)
@@ -94,7 +103,7 @@ RSpec.describe 'Connection hardening' do
 
     subject(:adapter) { ActiveRecord::Base.clickhouse_connection(config) }
 
-    before { allow(Net::HTTP).to receive(:start).and_return(http_connection) }
+    before { allow(Net::HTTP).to receive(:new).and_return(http_connection) }
 
     context 'on a fast connection-level failure' do
       it 'retries once on a fresh connection and succeeds' do
@@ -255,7 +264,7 @@ RSpec.describe 'Connection hardening' do
 
     subject(:adapter) { ActiveRecord::Base.clickhouse_connection(config) }
 
-    before { allow(Net::HTTP).to receive(:start).and_return(http_connection) }
+    before { allow(Net::HTTP).to receive(:new).and_return(http_connection) }
 
     [Net::OpenTimeout, Errno::ECONNREFUSED].each do |error|
       context "when the connection fails to open (#{error}), without retry_on_connect_error" do

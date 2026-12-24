@@ -677,13 +677,9 @@ module ActiveRecord
       public :remove_database_qualifier
 
       def connect
-        @connection = @connection_parameters[:connection] || Net::HTTP.start(
-          @connection_parameters[:host],
-          @connection_parameters[:port],
-          use_ssl: @connection_parameters[:ssl],
-          verify_mode: @connection_parameters[:insecure] ? OpenSSL::SSL::VERIFY_NONE : OpenSSL::SSL::VERIFY_PEER,
-          **{ open_timeout: @connection_parameters[:open_timeout], ca_file: @connection_parameters[:sslca] }.compact
-        )
+        # Not `Net::HTTP.start`: ClickHouse drops a socket left without a request for `http_receive_timeout`,
+        # and Net::HTTP does not check a socket it has not used yet. `with_http_session` opens it.
+        @connection = @connection_parameters[:connection] || build_http_connection
 
         @connection.read_timeout = @connection_parameters[:read_timeout] if @connection_parameters[:read_timeout]
         @connection.write_timeout = @connection_parameters[:write_timeout] if @connection_parameters[:write_timeout]
@@ -692,6 +688,15 @@ module ActiveRecord
         @connection.keep_alive_timeout = @connection_parameters[:keep_alive_timeout] || 10
 
         @connection
+      end
+
+      def build_http_connection
+        Net::HTTP.new(@connection_parameters[:host], @connection_parameters[:port]).tap do |http|
+          http.use_ssl = @connection_parameters[:ssl]
+          http.verify_mode = @connection_parameters[:insecure] ? OpenSSL::SSL::VERIFY_NONE : OpenSSL::SSL::VERIFY_PEER
+          http.open_timeout = @connection_parameters[:open_timeout] if @connection_parameters[:open_timeout]
+          http.ca_file = @connection_parameters[:sslca] if @connection_parameters[:sslca]
+        end
       end
 
       def reconnect
