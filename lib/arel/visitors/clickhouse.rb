@@ -4,7 +4,8 @@ module Arel
   module Visitors
     class Clickhouse < ::Arel::Visitors::ToSql
 
-      def compile(node, collector = Arel::Collectors::SQLString.new)
+      # Both #compile and Arel's own #to_sql go through this method
+      def accept(node, collector = nil)
         @delete_or_update = false
         super
       end

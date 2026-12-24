@@ -19,6 +19,22 @@ RSpec.describe 'ToSql visitor', :migrations do
     end
   end
 
+  context 'when Arel builds a query after an update or delete' do
+    let(:events) { model.arel_table }
+    let(:sql) { events.project(events[:id]).where(events[:date].eq('2021-09-22')).to_sql }
+    let(:expected_sql) { "SELECT events.id FROM events WHERE events.date = '2021-09-22'" }
+
+    it 'keeps the table names after an update' do
+      model.where(id: 1).update_all(id: 2)
+      expect(sql).to eq(expected_sql)
+    end
+
+    it 'keeps the table names after a delete' do
+      model.where(id: 1).delete_all
+      expect(sql).to eq(expected_sql)
+    end
+  end
+
   context 'when given an aggregation query' do
     it 'generates the correct SQL' do
       sql_trap = SqlCapture.new { model.where(date: '2021-09-22').count }
